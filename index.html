@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0f14">
+  <meta name="description" content="Random numbers from your phone camera's sensor noise. Runs entirely in the browser; nothing leaves the device.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self'">
+  <title>Lavarand Browser</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <h1>Lavarand <span>Browser</span></h1>
+    <p class="tagline">Random numbers from camera sensor noise. Nothing leaves your device.</p>
+  </header>
+
+  <main>
+    <section class="card camera-card" aria-labelledby="camera-h">
+      <h2 id="camera-h" class="visually-hidden">Camera</h2>
+      <div class="viewport">
+        <video id="video" autoplay playsinline muted></video>
+        <canvas id="noise" aria-label="Extracted sensor noise" title="Extracted sensor noise (XOR of consecutive frames' low bits)"></canvas>
+      </div>
+      <div class="row">
+        <button id="start" class="primary" type="button">Start camera</button>
+        <button id="flip" type="button" hidden aria-label="Switch camera">⟲ Flip</button>
+      </div>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card" aria-labelledby="entropy-h">
+      <h2 id="entropy-h">Entropy pool</h2>
+      <div class="meter" role="progressbar" aria-labelledby="meter-label" aria-valuemin="0" aria-valuemax="100">
+        <div id="meter-fill" class="meter-fill"></div>
+      </div>
+      <p id="meter-label" class="meter-label">Idle</p>
+      <p id="health" class="health" hidden></p>
+      <dl class="stats">
+        <div><dt>Frames</dt><dd id="st-frames">0</dd></div>
+        <div><dt>FPS</dt><dd id="st-fps">0</dd></div>
+        <div><dt>Raw bytes / frame</dt><dd id="st-raw">–</dd></div>
+        <div><dt>Min-entropy / byte</dt><dd id="st-minent">–</dd></div>
+        <div><dt>Shannon / byte</dt><dd id="st-shannon">–</dd></div>
+        <div><dt>Bits credited</dt><dd id="st-credited">0</dd></div>
+        <div><dt>Outputs</dt><dd id="st-outputs">0</dd></div>
+      </dl>
+    </section>
+
+    <section class="card" aria-labelledby="gen-h">
+      <h2 id="gen-h">Generate</h2>
+      <div class="row wrap">
+        <label>Type
+          <select id="kind">
+            <option value="hex">Hex bytes</option>
+            <option value="int">Integer in range</option>
+            <option value="dice">Dice</option>
+            <option value="coin">Coin flip</option>
+            <option value="uuid">UUID v4</option>
+          </select>
+        </label>
+        <label data-kind="hex">Bytes <input id="hex-len" type="number" inputmode="numeric" min="1" max="1024" value="32"></label>
+        <label data-kind="int">Min <input id="int-min" type="number" inputmode="numeric" value="1"></label>
+        <label data-kind="int">Max <input id="int-max" type="number" inputmode="numeric" value="100"></label>
+        <label data-kind="dice">Sides <input id="dice-sides" type="number" inputmode="numeric" min="2" max="1000" value="6"></label>
+        <label data-kind="dice">Count <input id="dice-count" type="number" inputmode="numeric" min="1" max="20" value="1"></label>
+      </div>
+      <button id="generate" class="primary big" type="button" disabled>Start the camera first</button>
+      <div class="output-wrap">
+        <output id="output" for="generate" aria-live="polite"></output>
+        <button id="copy" type="button" hidden>Copy</button>
+      </div>
+      <ol id="history" class="history" aria-label="Recent outputs"></ol>
+    </section>
+
+    <details class="card">
+      <summary>Settings</summary>
+      <label class="check"><input id="mix-os" type="checkbox" checked> Mix in OS randomness (<code>crypto.getRandomValues</code>) when generating</label>
+      <label class="check"><input id="spend" type="checkbox"> Spend mode: each output byte consumes 8 credited bits</label>
+      <label class="check">Low bits per channel
+        <select id="bits-per-channel">
+          <option value="1" selected>1 (most conservative)</option>
+          <option value="2">2</option>
+          <option value="3">3</option>
+          <option value="4">4</option>
+        </select>
+      </label>
+      <button id="reset" type="button">Reset pool</button>
+    </details>
+
+    <details class="card">
+      <summary>How it works</summary>
+      <ol class="how">
+        <li><strong>Capture.</strong> The camera stream is drawn to a small off-screen canvas (128×96) about 12 times a second.</li>
+        <li><strong>Extract.</strong> The lowest bit of every R, G and B value is XORed with the same bit from the previous frame. That cancels the scene and leaves the sensor's frame-to-frame noise, which is what the small canvas above the video shows.</li>
+        <li><strong>Estimate.</strong> Each frame's noise is scored with the NIST SP 800-90B most-common-value min-entropy estimator (99 % upper bound), then discounted by 4× for correlations that estimator can't see. Frames with under 1 bit/byte are credited nothing.</li>
+        <li><strong>Condition.</strong> Raw noise is folded into a 256-bit pool state with SHA-256. Output is SHA-256 in counter mode over the pool key, and the state is ratcheted after every output so earlier outputs can't be recovered later.</li>
+        <li><strong>Seed.</strong> Output is refused until at least 2,048 bits have been credited across at least 24 distinct frames. With the camera running the pool is reseeded continuously.</li>
+        <li><strong>Uniformity.</strong> Integers, dice and coins use rejection sampling, so there is no modulo bias.</li>
+      </ol>
+      <p class="fine">Inspired by SGI's Lavarand and Cloudflare's lava-lamp wall. This is a hobby implementation, not a certified RNG. By default outputs are also mixed with the browser's own CSPRNG, so they are never weaker than <code>crypto.getRandomValues</code>; turn that off in Settings to see pure camera-derived output.</p>
+    </details>
+  </main>
+
+  <footer>
+    <a href="https://github.com/georgecodes/lavarand-browser">Source</a>
+  </footer>
+
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
